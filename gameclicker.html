@@ -1,0 +1,385 @@
+
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>3D Clicker Evolution</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin:0; padding:0; overflow:hidden; background:#0b0b12; color:#fff;
+    font-family:-apple-system,Segoe UI,Roboto,sans-serif; user-select:none; }
+  #hud { position:fixed; top:8px; left:0; right:0; z-index:10; text-align:center; pointer-events:none; }
+  #coins { font-size:38px; font-weight:800; text-shadow:0 2px 14px #6c5ce7; line-height:1; }
+  #coins small { font-size:15px; opacity:.75; font-weight:600; }
+  #stats { font-size:12px; opacity:.75; margin-top:4px; }
+  #evoWrap { position:fixed; top:86px; left:50%; transform:translateX(-50%); z-index:10;
+    width:70%; max-width:320px; pointer-events:none; }
+  #evoBar { height:8px; background:#22223a; border-radius:6px; overflow:hidden; }
+  #evoFill { height:100%; width:0%; background:linear-gradient(90deg,#6c5ce7,#a29bfe,#fd79a8); transition:width .25s; }
+  #evoText { font-size:11px; opacity:.8; text-align:center; margin-top:4px; }
+  #btnEvo { position:fixed; top:132px; left:50%; transform:translateX(-50%); z-index:11;
+    display:none; background:linear-gradient(90deg,#fd79a8,#a29bfe); color:#fff; border:none;
+    padding:10px 18px; border-radius:14px; font-weight:800; font-size:14px;
+    box-shadow:0 4px 20px rgba(162,155,254,.6); }
+  #shopBtn { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); z-index:11;
+    background:#2d2d44; color:#fff; border:none; padding:12px 20px; border-radius:14px;
+    font-weight:700; font-size:14px; box-shadow:0 4px 16px rgba(0,0,0,.5); }
+  #shop { position:fixed; inset:0; z-index:20; background:rgba(8,8,18,.92);
+    display:none; flex-direction:column; padding:16px; overflow-y:auto; }
+  #shop h2 { margin:8px 0 14px; font-size:20px; text-align:center; }
+  .upg { background:#1c1c30; border-radius:14px; padding:14px; margin-bottom:10px;
+    display:flex; justify-content:space-between; align-items:center; gap:10px; }
+  .upg .info { flex:1; }
+  .upg .name { font-weight:700; font-size:15px; }
+  .upg .desc { font-size:12px; opacity:.7; margin-top:3px; }
+  .upg button { background:#6c5ce7; color:#fff; border:none; padding:10px 14px;
+    border-radius:12px; font-weight:700; font-size:13px; min-width:96px; }
+  .upg button:disabled { background:#33334d; opacity:.6; }
+  #shopClose { margin-top:8px; background:#2d2d44; color:#fff; border:none;
+    padding:14px; border-radius:14px; font-weight:700; font-size:15px; }
+  #popups { position:fixed; inset:0; pointer-events:none; z-index:5; }
+  .pop { position:absolute; font-weight:800; font-size:22px; color:#a29bfe;
+    animation: rise 0.9s ease-out forwards; text-shadow:0 0 10px #6c5ce7; }
+  .pop.crit { color:#ffd93d; font-size:30px; text-shadow:0 0 14px #ff9f43; }
+  @keyframes rise { from { opacity:1; transform:translateY(0) scale(1); }
+    to { opacity:0; transform:translateY(-90px) scale(1.4); } }
+</style>
+</head>
+<body>
+<div id="hud">
+  <div id="coins">0 <small>монет</small></div>
+  <div id="stats">тапов: 0 · в сек: 0</div>
+</div>
+
+<div id="evoWrap">
+  <div id="evoBar"><div id="evoFill"></div></div>
+  <div id="evoText">Искра — 0 / 50</div>
+</div>
+<button id="btnEvo">✨ Эволюционировать</button>
+
+<button id="shopBtn">🛒 Улучшения</button>
+<div id="popups"></div>
+
+<div id="shop">
+  <h2>🛒 Улучшения</h2>
+  <div id="upgList"></div>
+  <button id="shopClose">Закрыть</button>
+</div>
+
+<script>
+const tg = window.Telegram?.WebApp;
+if (tg) { tg.ready(); tg.expand(); tg.setHeaderColor?.('#0b0b12'); }
+
+// ================= STATE =================
+const STAGES = [
+  { name:"Искра",        color:0x6c5ce7, emissive:0x3b2f9e, threshold:50,   scale:1.0,  detail:2, rings:1 },
+  { name:"Кристалл",     color:0x00d2ff, emissive:0x0066aa, threshold:250,  scale:1.15, detail:1, rings:2 },
+  { name:"Ядро",         color:0x00ff9d, emissive:0x008855, threshold:1000, scale:1.3,  detail:3, rings:2 },
+  { name:"Пульсар",      color:0xff9f43, emissive:0xaa5500, threshold:5000, scale:1.45, detail:2, rings:3 },
+  { name:"Сингулярность",color:0xfd79a8, emissive:0xaa0055, threshold:25000,scale:1.6,  detail:4, rings:3 },
+];
+
+let state = {
+  coins: 0,
+  totalTaps: 0,
+  stage: 0,
+  evoProgress: 0,  // накопленные тапы к следующей эволюции
+  upg: {
+    clickPower: 1,     // сила клика (уровень)
+    critChance: 0,     // % крита (уровень)
+    autoRate: 0,       // авто-клик в сек (уровень)
+    multiplier: 1,     // множитель всего дохода (уровень)
+  },
+  lastAuto: Date.now(),
+};
+
+// цены и шаги
+const UPG = {
+  clickPower: { base:15,  step:1,  max:50,  name:"Сила клика",   desc:l => `+${l} к клику` },
+  critChance: { base:40,  step:5,  max:50,  name:"Крит-шанс",    desc:l => `${l}% шанс x5` },
+  autoRate:   { base:60,  step:1,  max:30,  name:"Автоклик",     desc:l => `${l} кликов/сек` },
+  multiplier: { base:200, step:0.25,max:20, name:"Множитель",    desc:l => `x${(1+l*0.25).toFixed(2)} доход` },
+};
+
+function upgCost(key) {
+  const u = UPG[key]; const lvl = state.upg[key];
+  return Math.floor(u.base * Math.pow(1.35, lvl));
+}
+function upgLabel(key) {
+  const u = UPG[key]; const lvl = state.upg[key];
+  if (key === "clickPower") return "+" + (lvl + 1);
+  if (key === "critChance") return (lvl + 1) * 5 + "%";
+  if (key === "autoRate") return (lvl + 1) + "/с";
+  if (key === "multiplier") return "x" + ((1 + (lvl + 1) * 0.25).toFixed(2));
+}
+
+// ================= SAVE/LOAD =================
+let saveTimer = null;
+function save() {
+  const data = JSON.stringify(state);
+  localStorage.setItem("clickerState", data);
+  if (tg?.CloudStorage) tg.CloudStorage.setItem("clickerState", data, () => {});
+}
+function scheduleSave() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(save, 500);
+}
+function load() {
+  const raw = localStorage.getItem("clickerState");
+  if (raw) { try { Object.assign(state, JSON.parse(raw)); } catch(e){} }
+  if (tg?.CloudStorage) {
+    tg.CloudStorage.getItem("clickerState", (err, val) => {
+      if (!err && val) {
+        try { Object.assign(state, JSON.parse(val)); updateHUD(); rebuildTarget(); } catch(e){}
+      }
+    });
+  }
+}
+
+// ================= HUD =================
+function fmt(n) {
+  if (n >= 1e9) return (n/1e9).toFixed(2)+"B";
+  if (n >= 1e6) return (n/1e6).toFixed(2)+"M";
+  if (n >= 1e3) return (n/1e3).toFixed(1)+"K";
+  return String(Math.floor(n));
+}
+let tapsWindow = [];
+function updateHUD() {
+  document.getElementById("coins").innerHTML = `${fmt(state.coins)} <small>монет</small>`;
+  const now = Date.now();
+  tapsWindow = tapsWindow.filter(t => now - t < 1000);
+  document.getElementById("stats").textContent =
+    `тапов: ${fmt(state.totalTaps)} · в сек: ${tapsWindow.length}`;
+
+  const st = STAGES[state.stage];
+  if (state.stage < STAGES.length - 1) {
+    const next = STAGES[state.stage + 1];
+    const pct = Math.min(100, (state.evoProgress / next.threshold) * 100);
+    document.getElementById("evoFill").style.width = pct + "%";
+    document.getElementById("evoText").textContent =
+      `${st.name} — ${fmt(state.evoProgress)} / ${fmt(next.threshold)}`;
+    document.getElementById("btnEvo").style.display =
+      (state.evoProgress >= next.threshold) ? "block" : "none";
+  } else {
+    document.getElementById("evoFill").style.width = "100%";
+    document.getElementById("evoText").textContent = `${st.name} — МАКС`;
+    document.getElementById("btnEvo").style.display = "none";
+  }
+}
+
+// ================= THREE.JS =================
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x0b0b12, 0.04);
+
+const camera = new THREE.PerspectiveCamera(55, innerWidth/innerHeight, 0.1, 100);
+camera.position.set(0, 1.2, 5.5);
+
+const renderer = new THREE.WebGLRenderer({ antialias:true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+const dir = new THREE.DirectionalLight(0xa29bfe, 1.2);
+dir.position.set(3, 5, 4); scene.add(dir);
+const point = new THREE.PointLight(0x6c5ce7, 1.5, 20);
+point.position.set(-3, 2, 3); scene.add(point);
+
+// target holder
+const targetGroup = new THREE.Group();
+scene.add(targetGroup);
+let targetMesh = null;
+let rings = [];
+let particles = null;
+
+function rebuildTarget() {
+  // очистка
+  while (targetGroup.children.length) targetGroup.remove(targetGroup.children[0]);
+  rings.forEach(r => scene.remove(r)); rings = [];
+  if (particles) { scene.remove(particles); particles = null; }
+
+  const st = STAGES[state.stage];
+  const geo = new THREE.IcosahedronGeometry(1.15, st.detail);
+  const mat = new THREE.MeshStandardMaterial({
+    color: st.color, emissive: st.emissive,
+    metalness: 0.55, roughness: 0.25, flatShading: true,
+  });
+  targetMesh = new THREE.Mesh(geo, mat);
+  targetMesh.scale.setScalar(st.scale);
+  targetGroup.add(targetMesh);
+
+  // кольца
+  for (let i = 0; i < st.rings; i++) {
+    const rg = new THREE.TorusGeometry(2.0 + i*0.45, 0.02, 8, 100);
+    const rm = new THREE.MeshBasicMaterial({
+      color: st.color, transparent:true, opacity: 0.35 - i*0.07
+    });
+    const ring = new THREE.Mesh(rg, rm);
+    ring.rotation.x = Math.PI/2.2 + i*0.4;
+    ring.rotation.y = i*0.6;
+    scene.add(ring);
+    rings.push(ring);
+  }
+
+  // частицы вокруг
+  const count = 200 + state.stage * 120;
+  const pgeo = new THREE.BufferGeometry();
+  const pos = new Float32Array(count*3);
+  for (let i=0;i<count*3;i++) pos[i] = (Math.random()-0.5)*14;
+  pgeo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  particles = new THREE.Points(pgeo, new THREE.PointsMaterial({
+    color: st.color, size: 0.05, transparent:true, opacity: 0.7
+  }));
+  scene.add(particles);
+}
+
+let punch = 0;
+function doPunch() { punch = 1; }
+
+function animate() {
+  requestAnimationFrame(animate);
+  const st = STAGES[state.stage];
+
+  targetGroup.rotation.y += 0.008 + state.stage * 0.004;
+  targetGroup.rotation.x += 0.003;
+
+  punch *= 0.86;
+  const s = st.scale * (1 + punch * 0.25);
+  targetGroup.scale.setScalar(s);
+  if (targetMesh) targetMesh.material.emissiveIntensity = 0.4 + punch * 1.6;
+
+  rings.forEach((r,i) => { r.rotation.z += 0.003 + i*0.001; });
+  if (particles) particles.rotation.y += 0.0008;
+
+  // авто-клик
+  if (state.upg.autoRate > 0) {
+    const now = Date.now();
+    const dt = (now - state.lastAuto) / 1000;
+    if (dt >= 0.25) {
+      const gain = state.upg.autoRate * state.upg.multiplier * dt;
+      state.coins += gain;
+      state.evoProgress += gain;
+      state.lastAuto = now;
+      updateHUD();
+      scheduleSave();
+    }
+  }
+
+  renderer.render(scene, camera);
+}
+rebuildTarget();
+animate();
+
+// ================= INPUT =================
+const raycaster = new THREE.Raycaster();
+const mouse = new THREE.Vector2();
+
+function handleTap(clientX, clientY) {
+  mouse.x = (clientX / innerWidth) * 2 - 1;
+  mouse.y = -(clientY / innerHeight) * 2 + 1;
+  raycaster.setFromCamera(mouse, camera);
+  const hits = raycaster.intersectObjects(targetGroup.children, true);
+  if (hits.length === 0) return;
+
+  const isCrit = Math.random() * 100 < state.upg.critChance * 5;
+  let gain = state.upg.clickPower * state.upg.multiplier;
+  if (isCrit) gain *= 5;
+
+  state.coins += gain;
+  state.evoProgress += gain;
+  state.totalTaps++;
+  tapsWindow.push(Date.now());
+
+  doPunch();
+  spawnPopup(clientX, clientY, "+" + fmt(gain), isCrit);
+  updateHUD();
+  scheduleSave();
+}
+
+renderer.domElement.addEventListener("pointerdown", (e) => {
+  handleTap(e.clientX, e.clientY);
+});
+
+function spawnPopup(x, y, text, crit) {
+  const el = document.createElement("div");
+  el.className = "pop" + (crit ? " crit" : "");
+  el.textContent = text + (crit ? " CRIT!" : "");
+  el.style.left = (x - 20) + "px";
+  el.style.top = (y - 30) + "px";
+  document.getElementById("popups").appendChild(el);
+  setTimeout(() => el.remove(), 900);
+}
+
+// ================= EVOLUTION =================
+document.getElementById("btnEvo").addEventListener("click", () => {
+  if (state.stage >= STAGES.length - 1) return;
+  const next = STAGES[state.stage + 1];
+  if (state.evoProgress >= next.threshold) {
+    state.evoProgress -= next.threshold;
+    state.stage++;
+    rebuildTarget();
+    updateHUD();
+    scheduleSave();
+    if (tg?.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
+  }
+});
+
+// ================= SHOP =================
+const shop = document.getElementById("shop");
+const upgList = document.getElementById("upgList");
+
+document.getElementById("shopBtn").addEventListener("click", () => {
+  renderShop(); shop.style.display = "flex";
+});
+document.getElementById("shopClose").addEventListener("click", () => {
+  shop.style.display = "none";
+});
+
+function renderShop() {
+  upgList.innerHTML = "";
+  for (const key of Object.keys(UPG)) {
+    const u = UPG[key];
+    const lvl = state.upg[key];
+    const cost = upgCost(key);
+    const maxed = lvl >= u.max;
+    const canBuy = !maxed && state.coins >= cost;
+
+    const div = document.createElement("div");
+    div.className = "upg";
+    div.innerHTML = `
+      <div class="info">
+        <div class="name">${u.name} <span style="opacity:.5">ур. ${lvl}</span></div>
+        <div class="desc">${u.desc(lvl)}</div>
+      </div>
+      <button ${canBuy ? "" : "disabled"}>${maxed ? "MAX" : fmt(cost) + " 🪙"}</button>
+    `;
+    const btn = div.querySelector("button");
+    btn.addEventListener("click", () => {
+      if (maxed || state.coins < cost) return;
+      state.coins -= cost;
+      state.upg[key]++;
+      updateHUD();
+      scheduleSave();
+      renderShop();
+    });
+    upgList.appendChild(div);
+  }
+}
+
+// ================= INIT =================
+load();
+updateHUD();
+setInterval(() => { scheduleSave(); }, 5000);
+
+addEventListener("resize", () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
